@@ -1,4 +1,8 @@
-export const HTTP_REQUEST_GUIDE = `
+import type { NodeTypeGuide } from '../types';
+
+export const HTTP_REQUEST_GUIDE: NodeTypeGuide = {
+	patterns: ['n8n-nodes-base.httpRequest', 'n8n-nodes-base.webhook'],
+	content: `
 ### HTTP Request Node Updates
 
 #### Common Parameters
@@ -106,4 +110,5 @@ Expected Output:
     ]
   },
   "options": {}
-}`;
+}`,
+};
