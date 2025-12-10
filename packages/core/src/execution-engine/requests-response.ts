@@ -56,6 +56,8 @@ function prepareRequestedNodesForExecution(
 			// tools always have only one input
 			index: 0,
 		};
+		// Gated tools (from HITL approval) are children of the AI Agent (currentNode),
+		// just like HITL tools themselves. This ensures consistent display in the logs panel.
 		const parentNode = currentNode.name;
 		const parentSourceData = executionData.source?.main?.[runIndex];
 		const parentOutputIndex = parentSourceData?.previousNodeOutput ?? 0;
@@ -95,11 +97,20 @@ function prepareRequestedNodesForExecution(
 		runData[node.name] ||= [];
 		const nodeRunData = runData[node.name];
 		const nodeRunIndex = nodeRunData.length;
+
 		// TODO: Remove when AI-723 lands.
 		nodeRunData.push({
 			// Necessary for the log on the canvas.
 			inputOverride: { ai_tool: parentOutputData },
-			source: [],
+			// Source must point to the parent node (AI Agent) for the frontend logs panel
+			// to correctly display this sub-node under the parent.
+			source: [
+				{
+					previousNode: parentNode,
+					previousNodeOutput: parentOutputIndex,
+					previousNodeRun: runIndex,
+				},
+			],
 			executionIndex: 0,
 			executionTime: 0,
 			startTime: 0,

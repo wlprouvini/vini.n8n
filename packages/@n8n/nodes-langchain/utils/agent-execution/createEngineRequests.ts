@@ -35,10 +35,23 @@ export async function createEngineRequests(
 			// Ensure nodeName is defined and is a string
 			if (typeof nodeName !== 'string') return undefined;
 
+			// Check if this is an HITL (Human-in-the-Loop) tool
+			// HITL tools have originalSourceNodeName pointing to the gated tool
+			const originalSourceNodeName =
+				typeof foundTool.metadata?.originalSourceNodeName === 'string'
+					? foundTool.metadata.originalSourceNodeName
+					: undefined;
+			const isHitlTool = originalSourceNodeName !== undefined;
+
 			// For toolkit tools, include the tool name so the node knows which tool to execute
-			const input: IDataObject = foundTool.metadata?.isFromToolkit
-				? ({ ...toolCall.toolInput, tool: toolCall.tool } as IDataObject)
-				: (toolCall.toolInput as IDataObject);
+			// For HITL tools, also include the tool name so it's available in expressions
+			let input: IDataObject = toolCall.toolInput as IDataObject;
+			if (foundTool.metadata?.isFromToolkit) {
+				input = { ...input, tool: toolCall.tool };
+			}
+			if (isHitlTool) {
+				input = { ...input, toolName: toolCall.tool };
+			}
 
 			// Extract thought_signature from the AIMessage in messageLog (for Gemini 3)
 			let thoughtSignature: string | undefined;
@@ -86,6 +99,15 @@ export async function createEngineRequests(
 				id: toolCall.toolCallId,
 				metadata: {
 					itemIndex,
+					// HITL metadata for handling approval flow
+					...(isHitlTool && {
+						hitl: {
+							isHitlTool: true,
+							originalSourceNodeName,
+							toolName: toolCall.tool,
+							originalInput: toolCall.toolInput as IDataObject,
+						},
+					}),
 					...(thoughtSignature && {
 						google: {
 							thoughtSignature,

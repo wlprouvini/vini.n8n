@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
+import { DynamicStructuredTool } from '@langchain/core/tools';
 import type {
 	CloseFunction,
 	IExecuteData,
@@ -16,6 +17,7 @@ import type {
 	INodeType,
 	INode,
 	INodeInputConfiguration,
+	INodeOutputConfiguration,
 	NodeConnectionType,
 	NodeOutput,
 	GenericValue,
@@ -34,6 +36,216 @@ import type { ExecuteContext, WebhookContext } from '../../node-execution-contex
 // eslint-disable-next-line import-x/no-cycle
 import { SupplyDataContext } from '../../node-execution-context/supply-data-context';
 import { isEngineRequest } from '../../requests-response';
+
+/**
+ * Check if a node is an HITL (Human-in-the-Loop) tool.
+ * HITL tools have names ending with 'HitlTool'.
+ */
+function isHitlTool(node: INode): boolean {
+	return node.type.endsWith('HitlTool');
+}
+
+/**
+ * Get the original node type name from an HITL tool node type.
+ * e.g., 'n8n-nodes-base.slackHitlTool' -> 'n8n-nodes-base.slack'
+ */
+function getOriginalNodeTypeName(hitlNodeType: string): string {
+	return hitlNodeType.replace(/HitlTool$/, '');
+}
+
+/**
+ * Factory parameters for creating an HITL node type.
+ */
+interface HitlNodeTypeFactoryParams {
+	hitlNode: INode;
+	workflow: Workflow;
+	runExecutionData: IRunExecutionData;
+	parentRunIndex: number;
+	connectionInputData: INodeExecutionData[];
+	parentInputData: ITaskDataConnections;
+	additionalData: IWorkflowExecuteAdditionalData;
+	executeData: IExecuteData;
+	mode: WorkflowExecuteMode;
+	closeFunctions: CloseFunction[];
+	itemIndex: number;
+	abortSignal?: AbortSignal;
+	parentNode?: INode;
+}
+
+/**
+ * Create an INodeType for an HITL tool node with supplyData method.
+ *
+ * HITL tools act as middleware that intercepts tool calls and requires human approval.
+ * The key insight: Agent sees the **gated tools** directly (e.g., "HTTP Request"),
+ * but those tools have `metadata.sourceNodeName` pointing to the **HITL node**.
+ *
+ * Flow:
+ * 1. Agent sees gated tools (e.g., "make payment") with sourceNodeName → HITL node
+ * 2. Agent calls gated tool → EngineRequest routes to HITL node
+ * 3. HITL node executes sendAndWait → waiting state
+ * 4. User approves/denies via webhook
+ * 5. If approved: HITL executes the actual gated tool → returns result
+ * 6. If denied: returns denial message → Agent knows not to retry
+ */
+function createHitlNodeType(params: HitlNodeTypeFactoryParams): INodeType {
+	const {
+		hitlNode,
+		workflow,
+		runExecutionData,
+		parentRunIndex,
+		connectionInputData,
+		parentInputData,
+		additionalData,
+		executeData,
+		mode,
+		closeFunctions,
+		abortSignal,
+		parentNode,
+	} = params;
+
+	// Get the original node type (e.g., Slack) for its description and execute method
+	const originalNodeTypeName = getOriginalNodeTypeName(hitlNode.type);
+	const originalNodeType = workflow.nodeTypes.getByNameAndVersion(
+		originalNodeTypeName,
+		hitlNode.typeVersion,
+	);
+
+	// Create a dynamic INodeType with supplyData and execute methods
+	const hitlNodeType: INodeType = {
+		description: originalNodeType.description,
+
+		/**
+		 * Supply the gated tools to the Agent, but with sourceNodeName pointing
+		 * to this HITL node. This ensures EngineRequest routes tool calls here.
+		 *
+		 * Agent sees: "HTTP Request" tool
+		 * Agent calls: "HTTP Request" with params
+		 * EngineRequest goes to: HITL node (because sourceNodeName points here)
+		 */
+		async supplyData(this: ISupplyDataFunctions, itemIdx: number): Promise<SupplyData> {
+			const node = this.getNode();
+
+			// Create context for getting connected tools
+			const context = new SupplyDataContext(
+				workflow,
+				hitlNode,
+				additionalData,
+				mode,
+				runExecutionData,
+				parentRunIndex,
+				connectionInputData,
+				parentInputData,
+				NodeConnectionTypes.AiTool,
+				executeData,
+				closeFunctions,
+				abortSignal,
+				parentNode,
+			);
+
+			// Get connected tools from HITL node's AiTool inputs
+			const connectedTools = (await context.getInputConnectionData(
+				NodeConnectionTypes.AiTool,
+				itemIdx,
+			)) as DynamicStructuredTool[] | DynamicStructuredTool | undefined;
+
+			const toolsArray = Array.isArray(connectedTools)
+				? connectedTools
+				: connectedTools
+					? [connectedTools]
+					: [];
+
+			// Wrap each gated tool to route through HITL node
+			// The tool keeps its original name/schema, but sourceNodeName points to HITL
+			const gatedTools = toolsArray.map((originalTool) => {
+				const originalSourceNodeName = originalTool.metadata?.sourceNodeName as string | undefined;
+
+				return new DynamicStructuredTool({
+					name: originalTool.name,
+					description: originalTool.description,
+					schema: originalTool.schema,
+					// This func is never called - execution happens via EngineRequest to HITL node
+					func: async () => await Promise.resolve(''),
+					metadata: {
+						// Route to HITL node, not the original tool's node
+						sourceNodeName: node.name,
+						// Preserve original tool's source for execution after approval
+						originalSourceNodeName,
+					},
+				});
+			});
+
+			// Return tools array or single tool based on count
+			if (gatedTools.length === 1) {
+				return { response: gatedTools[0] };
+			}
+			return { response: gatedTools };
+		},
+
+		// Note: execute() is not defined here because HITL execution goes through
+		// the static node type's execute method from hitl-tools.ts, not this dynamic type.
+		// The supplyData method creates the gated tools for the Agent, and the actual
+		// HITL node execution (sendAndWait + approval) happens via the EngineRequest pattern.
+	};
+
+	return hitlNodeType;
+}
+
+/**
+ * Create supplyData for an HITL tool node by creating a dynamic INodeType
+ * and calling its supplyData method.
+ */
+async function createHitlToolSupplyData(
+	hitlNode: INode,
+	workflow: Workflow,
+	runExecutionData: IRunExecutionData,
+	parentRunIndex: number,
+	connectionInputData: INodeExecutionData[],
+	parentInputData: ITaskDataConnections,
+	additionalData: IWorkflowExecuteAdditionalData,
+	executeData: IExecuteData,
+	mode: WorkflowExecuteMode,
+	closeFunctions: CloseFunction[],
+	itemIndex: number,
+	abortSignal?: AbortSignal,
+	parentNode?: INode,
+): Promise<SupplyData> {
+	// Create the dynamic HITL node type
+	const hitlNodeType = createHitlNodeType({
+		hitlNode,
+		workflow,
+		runExecutionData,
+		parentRunIndex,
+		connectionInputData,
+		parentInputData,
+		additionalData,
+		executeData,
+		mode,
+		closeFunctions,
+		itemIndex,
+		abortSignal,
+		parentNode,
+	});
+
+	// Create context for supplyData
+	const context = new SupplyDataContext(
+		workflow,
+		hitlNode,
+		additionalData,
+		mode,
+		runExecutionData,
+		parentRunIndex,
+		connectionInputData,
+		parentInputData,
+		NodeConnectionTypes.AiTool,
+		executeData,
+		closeFunctions,
+		abortSignal,
+		parentNode,
+	);
+
+	// Call the supplyData method
+	return await hitlNodeType.supplyData!.call(context, itemIndex);
+}
 
 function getNextRunIndex(runExecutionData: IRunExecutionData, nodeName: string) {
 	return runExecutionData.resultData.runData[nodeName]?.length ?? 0;
@@ -289,6 +501,28 @@ export async function getInputConnectionData(
 
 	const nodes: SupplyData[] = [];
 	for (const connectedNode of connectedNodes) {
+		// Check if this is an HITL (Human-in-the-Loop) tool node
+		// HITL tools need special handling to create the middleware tool
+		if (isHitlTool(connectedNode)) {
+			const supplyData = await createHitlToolSupplyData(
+				connectedNode,
+				workflow,
+				runExecutionData,
+				parentRunIndex,
+				connectionInputData,
+				parentInputData,
+				additionalData,
+				executeData,
+				mode,
+				closeFunctions,
+				itemIndex,
+				abortSignal,
+				parentNode,
+			);
+			nodes.push(supplyData);
+			continue;
+		}
+
 		const connectedNodeType = workflow.nodeTypes.getByNameAndVersion(
 			connectedNode.type,
 			connectedNode.typeVersion,
@@ -311,7 +545,18 @@ export async function getInputConnectionData(
 			);
 
 		if (!connectedNodeType.supplyData) {
-			if (connectedNodeType.description.outputs.includes(NodeConnectionTypes.AiTool)) {
+			// Check if node outputs AI tool type - support both string and object formats
+			const outputs = connectedNodeType.description.outputs;
+			const hasAiToolOutput =
+				Array.isArray(outputs) &&
+				outputs.some((output: NodeConnectionType | INodeOutputConfiguration) => {
+					if (typeof output === 'string') {
+						return output === NodeConnectionTypes.AiTool;
+					}
+					return output.type === NodeConnectionTypes.AiTool;
+				});
+			if (hasAiToolOutput) {
+				// Tool node without supplyData - use createNodeAsTool
 				const supplyData = createNodeAsTool({
 					node: connectedNode,
 					nodeType: connectedNodeType,

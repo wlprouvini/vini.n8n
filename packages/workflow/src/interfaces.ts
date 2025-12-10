@@ -2235,6 +2235,11 @@ export interface INodeTypeDescription extends INodeTypeBaseDescription {
 	communityNodePackageVersion?: string;
 	waitingNodeTooltip?: string;
 	__loadOptionsMethods?: string[]; // only for validation during build
+	/**
+	 * When true, skip generating a name from resource/operation (e.g., "SendAndWait message in Slack")
+	 * and just use defaults.name. Useful for tool nodes that should keep a simple name like "Slack".
+	 */
+	skipNameGeneration?: boolean;
 }
 
 export type TriggerPanelDefinition = {
@@ -2517,6 +2522,13 @@ export interface ITaskMetadata {
 		/** Time saved in minutes */
 		minutes: number;
 	};
+
+	/**
+	 * Preserved inputOverride from HITL node execution before wait/resume cycle.
+	 * When an HITL node goes to waiting state and then resumes, the inputOverride
+	 * is preserved here so it can be restored to the task data after resume.
+	 */
+	preservedInputOverride?: ITaskDataConnections;
 }
 
 /** The data that gets returned when a node execution starts */
