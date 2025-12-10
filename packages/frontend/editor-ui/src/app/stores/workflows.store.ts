@@ -855,18 +855,18 @@ export const useWorkflowsStore = defineStore(STORES.WORKFLOWS, () => {
 	}
 
 	async function archiveWorkflow(id: string) {
+		const isCurrentWorkflow = id === workflow.value.id;
+		const currentChecksum = isCurrentWorkflow ? workflowChecksum.value : undefined;
+
 		const updatedWorkflow = await makeRestApiRequest<IWorkflowDb>(
 			rootStore.restApiContext,
 			'POST',
 			`/workflows/${id}/archive`,
+			currentChecksum ? { expectedChecksum: currentChecksum } : undefined,
 		);
 		if (workflowsById.value[id]) {
 			workflowsById.value[id].isArchived = true;
 			workflowsById.value[id].versionId = updatedWorkflow.versionId;
-		}
-
-		if (id === workflow.value.id) {
-			setWorkflowChecksum(await calculateWorkflowChecksum(updatedWorkflow));
 		}
 
 		setWorkflowInactive(id);
@@ -874,6 +874,7 @@ export const useWorkflowsStore = defineStore(STORES.WORKFLOWS, () => {
 		if (id === workflow.value.id) {
 			setIsArchived(true);
 			setWorkflowVersionId(updatedWorkflow.versionId);
+			setWorkflowChecksum(await calculateWorkflowChecksum(updatedWorkflow));
 		}
 	}
 
