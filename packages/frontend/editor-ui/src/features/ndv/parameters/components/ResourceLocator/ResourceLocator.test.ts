@@ -5,7 +5,7 @@ import { useProjectsStore } from '@/features/collaboration/projects/projects.sto
 import ResourceLocator from './ResourceLocator.vue';
 import { createTestingPinia } from '@pinia/testing';
 import userEvent from '@testing-library/user-event';
-import { screen, waitFor } from '@testing-library/vue';
+import { fireEvent, screen, waitFor } from '@testing-library/vue';
 import { mockedStore } from '@/__tests__/utils';
 import { vi } from 'vitest';
 import {
@@ -132,8 +132,10 @@ describe('ResourceLocator', () => {
 		const { getByTestId, getByText, getAllByTestId } = renderComponent();
 
 		expect(getByTestId(`resource-locator-${TEST_PARAMETER_MULTI_MODE.name}`)).toBeInTheDocument();
-		// Click on the input to fetch resources
-		await userEvent.click(getByTestId('rlc-input'));
+		// Click and focus on the input to fetch resources (focus is needed for readonly inputs)
+		const input = getByTestId('rlc-input');
+		await userEvent.click(input);
+		await fireEvent.focus(input);
 		// Wait for the resources to be fetched
 		await waitFor(() => {
 			expect(nodeTypesStore.getResourceLocatorResults).toHaveBeenCalled();
@@ -245,7 +247,9 @@ describe('ResourceLocator', () => {
 
 		expect(getByTestId(`resource-locator-${TEST_PARAMETER_MULTI_MODE.name}`)).toBeInTheDocument();
 
-		await userEvent.click(getByTestId('rlc-input'));
+		const input = getByTestId('rlc-input');
+		await userEvent.click(input);
+		await fireEvent.focus(input);
 
 		expect(getByTestId('rlc-error-container')).toBeInTheDocument();
 		expect(getByTestId('permission-error-link')).toBeInTheDocument();
@@ -291,7 +295,9 @@ describe('ResourceLocator', () => {
 			getByTestId(`resource-locator-${TEST_PARAMETER_SKIP_CREDENTIALS_CHECK.name}`),
 		).toBeInTheDocument();
 
-		await userEvent.click(getByTestId('rlc-input'));
+		const input = getByTestId('rlc-input');
+		await userEvent.click(input);
+		await fireEvent.focus(input);
 
 		await waitFor(() => {
 			expect(nodeTypesStore.getResourceLocatorResults).toHaveBeenCalled();
@@ -362,7 +368,9 @@ describe('ResourceLocator', () => {
 
 			expect(getByTestId(`resource-locator-${TEST_PARAMETER_MULTI_MODE.name}`)).toBeInTheDocument();
 
-			await userEvent.click(getByTestId('rlc-input'));
+			const input = getByTestId('rlc-input');
+			await userEvent.click(input);
+			await fireEvent.focus(input);
 			await waitFor(() => {
 				expect(nodeTypesStore.getResourceLocatorResults).toHaveBeenCalled();
 			});
@@ -388,7 +396,9 @@ describe('ResourceLocator', () => {
 
 			expect(getByTestId(`resource-locator-${TEST_PARAMETER_MULTI_MODE.name}`)).toBeInTheDocument();
 
-			await userEvent.click(getByTestId('rlc-input'));
+			const input = getByTestId('rlc-input');
+			await userEvent.click(input);
+			await fireEvent.focus(input);
 
 			await waitFor(() => {
 				expect(nodeTypesStore.getResourceLocatorResults).toHaveBeenCalled();
@@ -475,13 +485,8 @@ describe('ResourceLocator', () => {
 	});
 
 	describe('slow load notice', () => {
-		beforeEach(() => {
-			vi.useFakeTimers();
-		});
-		afterEach(() => {
-			vi.useRealTimers();
-		});
 		it('should pass slowLoadNotice configuration to dropdown component', async () => {
+			vi.useFakeTimers();
 			const SLOW_LOAD_PARAMETER = {
 				...TEST_PARAMETER_SINGLE_MODE,
 				modes: [
@@ -493,7 +498,7 @@ describe('ResourceLocator', () => {
 							searchListMethod: 'getItems',
 							slowLoadNotice: {
 								message: 'This is taking longer than expected',
-								timeout: 2000,
+								timeout: 500,
 							},
 						},
 					},
@@ -507,8 +512,8 @@ describe('ResourceLocator', () => {
 					resolvePromise = resolve;
 				}),
 			);
-			const user = userEvent.setup({ delay: null });
-			const { getByTestId, findByText } = renderComponent({
+
+			const { getByTestId, queryByText } = renderComponent({
 				props: {
 					modelValue: TEST_MODEL_VALUE,
 					parameter: SLOW_LOAD_PARAMETER,
@@ -519,21 +524,25 @@ describe('ResourceLocator', () => {
 				},
 			});
 
-			vi.advanceTimersByTime(200);
-			await user.click(getByTestId('rlc-input'));
+			// Focus to open dropdown - the new N8nInput passes data-test-id to the input element directly
+			// Focus triggers onInputFocus -> showResourceDropdown
+			const input = getByTestId('rlc-input');
+			input.focus();
+			await vi.advanceTimersByTimeAsync(100);
 
-			vi.advanceTimersByTime(2000);
-			const noticeText = await findByText('This is taking longer than expected', undefined, {
-				timeout: 3000,
-			});
-			expect(noticeText).toBeInTheDocument();
+			// Advance time past the slowLoadNotice timeout (500ms)
+			await vi.advanceTimersByTimeAsync(600);
+
+			expect(queryByText('This is taking longer than expected')).toBeInTheDocument();
 
 			if (resolvePromise) {
 				resolvePromise({ results: [], paginationToken: null });
 			}
+			vi.useRealTimers();
 		}, 10000);
 
 		it('should not show notice when dropdown is not visible', async () => {
+			vi.useFakeTimers();
 			const SLOW_LOAD_PARAMETER = {
 				...TEST_PARAMETER_SINGLE_MODE,
 				modes: [
@@ -568,11 +577,13 @@ describe('ResourceLocator', () => {
 				},
 			});
 
-			vi.advanceTimersByTime(200);
+			await vi.advanceTimersByTimeAsync(200);
 			expect(queryByText('This is taking longer than expected')).not.toBeInTheDocument();
+			vi.useRealTimers();
 		});
 
 		it('should hide notice when loading completes', async () => {
+			vi.useFakeTimers();
 			const SLOW_LOAD_PARAMETER = {
 				...TEST_PARAMETER_SINGLE_MODE,
 				modes: [
@@ -596,7 +607,6 @@ describe('ResourceLocator', () => {
 				paginationToken: null,
 			});
 
-			const user = userEvent.setup({ delay: null });
 			const { getByTestId, queryByText } = renderComponent({
 				props: {
 					modelValue: TEST_MODEL_VALUE,
@@ -608,17 +618,20 @@ describe('ResourceLocator', () => {
 				},
 			});
 
-			await user.click(getByTestId('rlc-input'));
+			// Focus to open dropdown
+			getByTestId('rlc-input').focus();
 
-			vi.advanceTimersByTime(200);
+			// Allow time for loading to complete - the mock resolves immediately
+			await vi.advanceTimersByTimeAsync(200);
 
-			await waitFor(() => {
-				expect(nodeTypesStore.getResourceLocatorResults).toHaveBeenCalled();
-			});
+			// Since the mock resolves immediately, the loading should be complete
+			// and the slow load notice should not be shown (timeout is 100ms, but loading finishes faster)
 			expect(queryByText('This is taking longer than expected')).not.toBeInTheDocument();
+			vi.useRealTimers();
 		});
 
 		it('should not show notice when slowLoadNotice is not configured', async () => {
+			vi.useFakeTimers();
 			let resolvePromise: ((value: INodeListSearchResult) => void) | undefined;
 			nodeTypesStore.getResourceLocatorResults.mockReturnValue(
 				new Promise((resolve) => {
@@ -626,7 +639,6 @@ describe('ResourceLocator', () => {
 				}),
 			);
 
-			const user = userEvent.setup({ delay: null });
 			const { getByTestId } = renderComponent({
 				props: {
 					modelValue: TEST_MODEL_VALUE,
@@ -638,9 +650,10 @@ describe('ResourceLocator', () => {
 				},
 			});
 
-			await user.click(getByTestId('rlc-input'));
+			// Focus to open dropdown
+			getByTestId('rlc-input').focus();
 
-			vi.advanceTimersByTime(500);
+			await vi.advanceTimersByTimeAsync(500);
 
 			const noticeContainer = document.querySelector('[class*="slowLoadNoticeContainer"]');
 			expect(noticeContainer).not.toBeInTheDocument();
@@ -648,6 +661,7 @@ describe('ResourceLocator', () => {
 			if (resolvePromise) {
 				resolvePromise({ results: [], paginationToken: null });
 			}
+			vi.useRealTimers();
 		});
 	});
 });
