@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef, watch } from 'vue';
-import { N8nNavigationDropdown, N8nIcon, N8nButton, N8nText, N8nAvatar } from '@n8n/design-system';
+import { N8nNavigationDropdown, N8nIcon, N8nButton, N8nText } from '@n8n/design-system';
 import { type ComponentProps } from 'vue-component-type-helpers';
 import {
 	PROVIDER_CREDENTIAL_TYPE_MAP,
@@ -28,6 +28,7 @@ import { useUIStore } from '@/app/stores/ui.store';
 import { useCredentialsStore } from '@/features/credentials/credentials.store';
 import ChatAgentAvatar from '@/features/ai/chatHub/components/ChatAgentAvatar.vue';
 import {
+	agentDefaultIcon,
 	flattenModel,
 	fromStringToModel,
 	isLlmProviderModel,
@@ -102,21 +103,55 @@ const menu = computed(() => {
 	const fullNamesMap: Record<string, string> = {};
 
 	if (includeCustomAgents) {
-		const customAgents = isLoading.value
-			? []
-			: [...agents.value['custom-agent'].models, ...agents.value['n8n'].models].map((agent) => {
+		// Create submenu items for each project
+		const n8nAgentsSubmenu: (typeof N8nNavigationDropdown)['menu'] = [];
+
+		if (isLoading.value) {
+			n8nAgentsSubmenu.push({
+				id: 'loading',
+				title: i18n.baseText('generic.loadingEllipsis'),
+				disabled: true,
+			});
+		} else {
+			n8nAgentsSubmenu.push(
+				...agents.value.n8n.models.map((agent) => {
 					const id = stringifyModel(agent.model);
 					fullNamesMap[id] = agent.name;
 					return {
 						id,
+						icon: agent.icon ?? agentDefaultIcon,
+						title: truncateBeforeLast(agent.name, MAX_AGENT_NAME_CHARS_MENU),
+						disabled: false,
+					};
+				}),
+			);
+		}
+
+		const customAgents = isLoading.value
+			? []
+			: agents.value['custom-agent'].models.map((agent) => {
+					const id = stringifyModel(agent.model);
+					fullNamesMap[id] = agent.name;
+					return {
+						id,
+						icon: agent.icon ?? agentDefaultIcon,
 						title: truncateBeforeLast(agent.name, MAX_AGENT_NAME_CHARS_MENU),
 						disabled: false,
 					};
 				});
 
 		menuItems.push({
+			id: 'n8n-agents',
+			title: i18n.baseText('chatHub.agent.workflowAgents'),
+			icon: 'robot',
+			iconSize: 'large',
+			iconMargin: false,
+			submenu: n8nAgentsSubmenu,
+		});
+
+		menuItems.push({
 			id: 'custom-agents',
-			title: i18n.baseText('chatHub.agent.customAgents'),
+			title: i18n.baseText('chatHub.agent.personalAgents'),
 			icon: 'robot',
 			iconSize: 'large',
 			iconMargin: false,
@@ -137,6 +172,8 @@ const menu = computed(() => {
 				},
 			],
 		});
+
+		menuItems.push({ isDivider: true as const, id: 'agents-divider' });
 	}
 
 	for (const provider of chatHubLLMProviderSchema.options) {
@@ -176,12 +213,14 @@ const menu = computed(() => {
 				theAgents.push({
 					name: model.displayName,
 					description: '',
+					icon: null,
 					model: {
 						provider,
 						model: model.model,
 					},
 					createdAt: '',
 					updatedAt: null,
+					projectName: null,
 					// Assume file attachment and tools are supported
 					metadata: {
 						inputModalities: ['text', 'image', 'audio', 'video', 'file'],
@@ -363,12 +402,6 @@ defineExpose({
 				:credential-type-name="PROVIDER_CREDENTIAL_TYPE_MAP[item.id as ChatHubLLMProvider]"
 				:size="16"
 				:class="$style.menuIcon"
-			/>
-			<N8nAvatar
-				v-else-if="item.id.startsWith('n8n::') || item.id.startsWith('custom-agent::')"
-				:class="$style.avatarIcon"
-				:first-name="menu.fullNames[item.id] || item.title"
-				size="xsmall"
 			/>
 		</template>
 
